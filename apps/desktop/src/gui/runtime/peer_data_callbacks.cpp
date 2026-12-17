@@ -139,6 +139,8 @@ void PeerEventHandler::OnReceiveDataBuffer(
 
   std::string source_id = std::string(src_id, src_id_size);
   const auto remote_id = handler->ConnectionKey(user_id, user_id_size);
+  const bool product_control_allowed =
+      runtime->RemoteDesktopControlAllowed(remote_id);
   if (source_id == runtime->control_data_label_ &&
       runtime->HandleDeviceTrustMessage(remote_id, handler, data, size)) return;
   const auto viewer = runtime->FindRemoteSession(remote_id);
@@ -161,24 +163,25 @@ void PeerEventHandler::OnReceiveDataBuffer(
        source_id == web_clipboard::kStream))
     return;
   // MiniRTC reports the browser's reliable control channel as data-stream.
-  if ((source_id == runtime->control_data_label_ || source_id == kWebControlStream) &&
+  if (product_control_allowed &&
+      (source_id == runtime->control_data_label_ || source_id == kWebControlStream) &&
       runtime->transfers_.HandleBrowser(data, size, handler, remote_id)) return;
-  if (source_id == web_clipboard::kStream) {
+  if (product_control_allowed && source_id == web_clipboard::kStream) {
     runtime->clipboard_.ReceiveWeb(
         data, size, remote_id, handler);
     return;
   }
-  if (source_id == kClipboardFilesStream) {
+  if (product_control_allowed && source_id == kClipboardFilesStream) {
     runtime->clipboard_.ReceiveFiles(data, size, remote_id, handler);
     return;
   }
-  if (source_id == runtime->file_label_) {
+  if (product_control_allowed && source_id == runtime->file_label_) {
     runtime->transfers_.Receive(data, size, handler, remote_id);
     return;
-  } else if (source_id == runtime->clipboard_label_) {
+  } else if (product_control_allowed && source_id == runtime->clipboard_label_) {
     runtime->clipboard_.ReceiveNativeText(data, size, remote_id, *handler, viewer);
     return;
-  } else if (source_id == runtime->file_feedback_label_) {
+  } else if (product_control_allowed && source_id == runtime->file_feedback_label_) {
     runtime->transfers_.HandleAck(data, size, handler, remote_id);
     return;
   }
@@ -348,6 +351,14 @@ void PeerEventHandler::OnReceiveDataBuffer(
       if (viewer->microphone_request_id_ == remote_action.microphone.request_id)
         viewer->microphone_reply_ = remote_action.microphone.state;
     }
+    return;
+  }
+  if (!product_control_allowed &&
+      remote_action.type != ControlType::host_infomation &&
+      remote_action.type != ControlType::video_settings &&
+      remote_action.type != ControlType::video_settings_status &&
+      remote_action.type != ControlType::video_codec_status &&
+      remote_action.type != ControlType::audio_capture) {
     return;
   }
 

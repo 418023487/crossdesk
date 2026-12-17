@@ -1872,7 +1872,7 @@ bool GuiApplication::InitializeSDL() {
 #ifndef __OHOS__
   SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
 #endif
-  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
+  if (!SDL_Init(SDL_INIT_VIDEO)) {
     LOG_ERROR("SDL initialization failed: {}", SDL_GetError());
     return false;
   }
@@ -1883,6 +1883,15 @@ bool GuiApplication::InitializeSDL() {
     LOG_WARN("Failed to create clipboard owner window: {}", SDL_GetError());
   }
 #endif
+  // Screen sharing must remain usable on headless hosts without an audio
+  // device. Treat audio as optional here; receive-side audio already performs
+  // its own device selection and dummy-driver fallback.
+  if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+    LOG_WARN("SDL audio initialization failed; continuing without a local "
+             "audio device: {}",
+             SDL_GetError());
+    SDL_ClearError();
+  }
 #if (defined(__linux__) && !defined(__OHOS__)) && !defined(__APPLE__)
   const char* active_video_driver = SDL_GetCurrentVideoDriver();
   // X11 permits the manual move/position operations used by the frameless

@@ -17,6 +17,7 @@ namespace crossdesk {
 
 bool GuiRuntime::IsAuthorizedController(const std::string& remote_id) {
   if (!TrustedControllerAllowed(remote_id)) return false;
+  if (!RemoteDesktopControlAllowed(remote_id)) return false;
   if (remote_id.rfind("lan/", 0) == 0) {
     const auto events = ControllerEvents(remote_id);
     if (!events || !events->DataAllowed()) return false;
@@ -27,6 +28,34 @@ bool GuiRuntime::IsAuthorizedController(const std::string& remote_id) {
   const auto found = connection_status_.find(remote_id);
   return found != connection_status_.end() &&
          found->second == MiniRtcConnectionStatus::MiniRtcConnectionConnected;
+}
+
+void GuiRuntime::BindRemoteDesktopControllerGrant(
+    const std::string& remote_id,
+    RemoteDesktopGrantPolicy::Grant grant) {
+  if (!remote_desktop_grants_.Bind(remote_id, std::move(grant))) {
+    LOG_WARN("Rejected invalid remote desktop grant for controller [{}]",
+             remote_id);
+  }
+}
+
+void GuiRuntime::UpdateRemoteDesktopControllerGrant(
+    const std::string& remote_id,
+    RemoteDesktopGrantPolicy::Grant grant) {
+  if (!remote_desktop_grants_.Update(remote_id, std::move(grant))) {
+    LOG_WARN("Rejected stale remote desktop grant update for controller [{}]",
+             remote_id);
+  }
+}
+
+void GuiRuntime::ClearRemoteDesktopControllerGrant(
+    const std::string& remote_id) {
+  remote_desktop_grants_.Clear(remote_id);
+}
+
+bool GuiRuntime::RemoteDesktopControlAllowed(
+    const std::string& remote_id) {
+  return remote_desktop_grants_.ControlAllowed(remote_id);
 }
 
 void GuiRuntime::SetControllerPrivacySupport(const std::string& remote_id,

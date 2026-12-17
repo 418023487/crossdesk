@@ -236,6 +236,13 @@ function setup_targets()
         set_default(false)
         add_files("apps/desktop/tests/connection_status_protocol_test.cpp")
 
+    target("remote_desktop_grant_policy_test")
+        set_kind("binary")
+        set_default(false)
+        add_includedirs("apps/desktop/src", "apps/desktop/src/gui")
+        add_files("apps/desktop/tests/remote_desktop_grant_policy_test.cpp",
+            "apps/desktop/src/gui/runtime/remote_desktop_grant_policy.cpp")
+
     target("video_callback_lifetime_test")
         set_kind("binary")
         set_default(false)
@@ -926,6 +933,10 @@ function setup_targets()
 
     target("crossdesk")
         set_kind("binary")
+        if is_os("linux") then
+            add_ldflags("-Wl,-l:libz.so.1", {force = true})
+            add_syslinks("fontconfig", "freetype", "expat")
+        end
         add_deps("rd_log", "desktop_common", "gui", "single_instance")
         if not is_config("CROSSDESK_PORTABLE", true) then
             add_deps("crossdesk_updater", {inherit = false})

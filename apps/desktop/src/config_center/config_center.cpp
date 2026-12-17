@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <cstdint>
 #include <filesystem>
@@ -1220,10 +1221,32 @@ bool ConfigCenter::IsForceRelay() const {
 bool ConfigCenter::IsEnableSrtp() const { return true; }
 
 std::string ConfigCenter::GetSignalServerHost() const {
+  if (const char* endpoint = std::getenv("LINGCHAO_CROSSDESK_SIGNAL_URL");
+      endpoint && *endpoint) {
+    return endpoint;
+  }
   return signal_server_host_;
 }
 
-int ConfigCenter::GetSignalServerPort() const { return signal_server_port_; }
+int ConfigCenter::GetSignalServerPort() const {
+  if (const char* value = std::getenv("LINGCHAO_CROSSDESK_SIGNAL_PORT");
+      value && *value) {
+    int port = 0;
+    const char* end = value + std::strlen(value);
+    const auto parsed = std::from_chars(value, end, port);
+    if (parsed.ec == std::errc{} && parsed.ptr == end &&
+        port > 0 && port <= 65535) {
+      return port;
+    }
+  }
+  if (const char* endpoint = std::getenv("LINGCHAO_CROSSDESK_SIGNAL_URL");
+      endpoint && *endpoint) {
+    const std::string value(endpoint);
+    if (value.rfind("wss://", 0) == 0) return 443;
+    if (value.rfind("ws://", 0) == 0) return 80;
+  }
+  return signal_server_port_;
+}
 
 std::string ConfigCenter::GetDefaultServerHost() const {
   return signal_server_host_default_;
@@ -1233,7 +1256,14 @@ int ConfigCenter::GetDefaultSignalServerPort() const {
   return server_port_default_;
 }
 
-bool ConfigCenter::IsSelfHosted() const { return enable_self_hosted_; }
+bool ConfigCenter::IsSelfHosted() const {
+  if (const char* value = std::getenv("LINGCHAO_CROSSDESK_SELF_HOSTED");
+      value && *value) {
+    return std::strcmp(value, "1") == 0 ||
+           std::strcmp(value, "true") == 0;
+  }
+  return enable_self_hosted_;
+}
 
 bool ConfigCenter::IsEnableAutostart() const {
 #ifdef _WIN32

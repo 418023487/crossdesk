@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
@@ -24,6 +25,7 @@
 #include "platform/video_renderer.h"
 #include "rd_log.h"
 #include "rendering/video_frame_diagnostics.h"
+#include "runtime/bridge_descriptor.h"
 #include "runtime/gui_runtime.h"
 #include "screen_capturer.h"
 #if defined(__linux__) && !defined(__OHOS__)
@@ -49,6 +51,44 @@ HostPlatform GuiRuntime::ClientPlatform() {
 #else
   return HostPlatform::Unknown;
 #endif
+}
+
+std::optional<RemoteDesktopGrantPolicy::Grant> ParseRemoteDesktopGrant(
+    const nlohmann::json& message) {
+  if (!message.is_object() || !message.contains("user_id") ||
+      !message["user_id"].is_string() ||
+      message["user_id"].get_ref<const std::string&>().rfind("C-", 0) != 0 ||
+      !message.contains("session_id") || !message["session_id"].is_string() ||
+      !message.contains("connection_id") ||
+      !message["connection_id"].is_string() ||
+      !message.contains("generation") ||
+      !message["generation"].is_number_integer() ||
+      !message.contains("permission") ||
+      !message["permission"].is_string() ||
+      !message.contains("grant_expires_at") ||
+      !message["grant_expires_at"].is_number_integer()) {
+    return std::nullopt;
+  }
+  RemoteDesktopGrantPolicy::Grant grant;
+  grant.session_id = message["session_id"].get<std::string>();
+  grant.connection_id = message["connection_id"].get<std::string>();
+  grant.generation = message["generation"].get<int64_t>();
+  grant.permission = message["permission"].get<std::string>();
+  grant.expires_at = message["grant_expires_at"].get<int64_t>();
+  if (!message.contains("lease_expires_at") ||
+      !message["lease_expires_at"].is_number_integer()) {
+    if (grant.permission == "CONTROL") return std::nullopt;
+  } else {
+    const auto lease_expires_at =
+        message["lease_expires_at"].get<int64_t>();
+    if (lease_expires_at > 0) grant.lease_expires_at = lease_expires_at;
+  }
+  return grant;
+}
+
+std::string ControllerIdFromGrant(const nlohmann::json& message) {
+  return RemoteDesktopControllerId(
+      message.value("user_id", std::string()));
 }
 
 std::string PeerEventHandler::ConnectionKey(const char* id, size_t size) const {
@@ -121,12 +161,41 @@ int PeerEventHandler::OnSignalExchange(MiniRtcSignalExchangeStage stage, const c
   auto* handler = static_cast<PeerEventHandler*>(user_data);
   if (!handler || !message) return -1;
   auto callback = handler->EnterCallback();
-  if (!callback || handler->owner_.config_center_->IsIpDirectOnly()) return -1;
-  if (stage == MiniRtcSignalExchangeStage::IncomingMessage &&
-      !handler->device_login_.Pending()) return 0;
+  if (!callback) return -1;
   try {
+    const auto parsed =
+        nlohmann::json::parse(message, message + size, nullptr, false);
+    if (parsed.is_discarded()) return -1;
+    if (stage == MiniRtcSignalExchangeStage::IncomingMessage &&
+        parsed.is_object()) {
+      const std::string type = parsed.value("type", std::string());
+      if ((type == "user_join_transmission" &&
+           parsed.value("status", std::string()) == "success") ||
+          type == "remote_desktop_grant_update") {
+        const std::string controller_id = ControllerIdFromGrant(parsed);
+        const auto grant = ParseRemoteDesktopGrant(parsed);
+        if (!controller_id.empty() && grant &&
+            grant->connection_id == handler->owner_.client_id_) {
+          if (type == "user_join_transmission") {
+            handler->owner_.BindRemoteDesktopControllerGrant(
+                controller_id, *grant);
+          } else {
+            handler->owner_.UpdateRemoteDesktopControllerGrant(
+                controller_id, *grant);
+          }
+        }
+      } else if (type == "user_leave_transmission") {
+        const std::string controller_id = ControllerIdFromGrant(parsed);
+        if (!controller_id.empty()) {
+          handler->owner_.ClearRemoteDesktopControllerGrant(
+              controller_id);
+        }
+      }
+    }
+    if (stage == MiniRtcSignalExchangeStage::IncomingMessage &&
+        !handler->device_login_.Pending()) return 0;
     return handler->device_login_.Exchange(stage,
-        nlohmann::json::parse(message, message + size),
+        parsed,
         handler->owner_.trusted_devices_.get(), response, capacity);
   } catch (const std::exception&) {
     LOG_ERROR("Device login protocol or identity unavailable");
@@ -229,6 +298,28 @@ void PeerEventHandler::OnSignalMessage(const char* message, size_t size,
     if (props && props->peer_events_.get() == handler && !props->closing_)
       props->connection_auth_.Delivery(j.value("status", "") == "received");
     return;
+  }
+  if ((type == "user_join_transmission" ||
+       type == "remote_desktop_grant_update") &&
+      j.contains("permission")) {
+    const std::string controller_id = ControllerIdFromGrant(j);
+    const auto grant = ParseRemoteDesktopGrant(j);
+    if (controller_id.empty() || !grant ||
+        grant->connection_id != runtime->client_id_) {
+      LOG_WARN("Rejected malformed remote desktop authority message");
+      return;
+    }
+    if (type == "user_join_transmission") {
+      runtime->BindRemoteDesktopControllerGrant(controller_id, *grant);
+    } else {
+      runtime->UpdateRemoteDesktopControllerGrant(controller_id, *grant);
+    }
+  }
+  if (type == "user_leave_transmission" &&
+      j.contains("user_id") && j["user_id"].is_string()) {
+    const std::string user_id = j["user_id"].get<std::string>();
+    runtime->ClearRemoteDesktopControllerGrant(
+        RemoteDesktopControllerId(user_id));
   }
   if (type == "user_join_transmission" && j.contains("status") &&
       j["status"] == "failed" && j.contains("transmission_id") &&
@@ -345,6 +436,7 @@ void PeerEventHandler::OnSignalStatus(MiniRtcSignalStatus status, const char* us
       runtime->need_to_send_recent_connections_ = true;
       LOG_INFO("Connected to signal server");
       SendClientInfo(runtime->peer_, client_id);
+      WriteBridgeDescriptor(*runtime->config_center_, client_id, true);
       std::lock_guard<std::mutex> lock(runtime->password_change_mutex_);
       if (runtime->credential_recovery_in_progress_) {
         if (!handler->device_login_.UsedPassword()) {
@@ -357,6 +449,7 @@ void PeerEventHandler::OnSignalStatus(MiniRtcSignalStatus status, const char* us
       }
     } else if (MiniRtcSignalStatus::MiniRtcSignalFailed == status) {
       runtime->signal_connected_ = false;
+      WriteBridgeDescriptor(*runtime->config_center_, client_id, false);
       std::lock_guard<std::mutex> lock(runtime->password_change_mutex_);
       if (runtime->credential_recovery_in_progress_ &&
           runtime->credential_recovery_attempt_pending_) {
@@ -364,12 +457,15 @@ void PeerEventHandler::OnSignalStatus(MiniRtcSignalStatus status, const char* us
       }
     } else if (MiniRtcSignalStatus::MiniRtcSignalClosed == status) {
       runtime->signal_connected_ = false;
-    } else if (status == MiniRtcSignalReconnecting || status == MiniRtcSignalServerRestarting) {
+      WriteBridgeDescriptor(*runtime->config_center_, client_id, false);
+    } else if (MiniRtcSignalStatus::MiniRtcSignalReconnecting == status) {
       runtime->signal_connected_ = false;
     } else if (MiniRtcSignalStatus::MiniRtcSignalServerClosed == status) {
       runtime->signal_connected_ = false;
+      WriteBridgeDescriptor(*runtime->config_center_, client_id, false);
     } else if (MiniRtcSignalStatus::MiniRtcSignalTlsCertError == status) {
       runtime->signal_connected_ = false;
+      WriteBridgeDescriptor(*runtime->config_center_, client_id, false);
     }
   } else {
     if (handler->viewer_target_.empty()) return;
@@ -386,7 +482,8 @@ void PeerEventHandler::OnSignalStatus(MiniRtcSignalStatus status, const char* us
       props->signal_connected_ = false;
     } else if (MiniRtcSignalStatus::MiniRtcSignalClosed == status) {
       props->signal_connected_ = false;
-    } else if (status == MiniRtcSignalReconnecting || status == MiniRtcSignalServerRestarting) {
+    } else if (status == MiniRtcSignalStatus::MiniRtcSignalReconnecting ||
+               status == MiniRtcSignalStatus::MiniRtcSignalServerRestarting) {
       props->signal_connected_ = false;
     } else if (MiniRtcSignalStatus::MiniRtcSignalServerClosed == status) {
       props->signal_connected_ = false;
@@ -425,7 +522,8 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
                             status == MiniRtcConnectionProxyRelayUnavailable ||
                             status == MiniRtcConnectionStatus::MiniRtcConnectionFailed ||
                             status == MiniRtcConnectionStatus::MiniRtcConnectionClosed;
-
+  if (disconnected)
+    runtime->ClearRemoteDesktopControllerGrant(remote_id);
   std::shared_ptr<GuiRuntime::RemoteSession> props;
   {
     std::shared_lock lock(runtime->remote_sessions_mutex_);
@@ -765,6 +863,7 @@ void PeerEventHandler::OnNetStatusReport(
 #if defined(__linux__) && !defined(__OHOS__)
     HeadlessConsole::Instance().SetIdentity(id + "@" + password);
 #endif
+    WriteBridgeDescriptor(*runtime->config_center_, id, true);
   }
 
   std::string remote_id = handler->ConnectionKey(user_id, user_id_size);

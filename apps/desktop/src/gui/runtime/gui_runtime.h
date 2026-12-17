@@ -38,6 +38,7 @@ namespace crossdesk::unlock { struct HostExchange; }
 #include "runtime/peer_event_handler.h"
 #include "runtime/peer_transport.h"
 #include "runtime/privacy_session_policy.h"
+#include "runtime/remote_desktop_grant_policy.h"
 #include "runtime/trusted_devices.h"
 #ifdef __APPLE__
 #include "platform/macos/gui/runtime/mac_permission_migration.h"
@@ -217,6 +218,12 @@ class GuiRuntime : protected gui_detail::GuiState {
   void QueueDisconnectLock(const std::string& id, PeerEventHandler* source, uint32_t request);
   void SendDisconnectLockResult(const std::string& id, uint32_t request, bool accepted);
   bool IsAuthorizedController(const std::string& remote_id);
+  void BindRemoteDesktopControllerGrant(const std::string& remote_id,
+                                        RemoteDesktopGrantPolicy::Grant grant);
+  void UpdateRemoteDesktopControllerGrant(const std::string& remote_id,
+                                          RemoteDesktopGrantPolicy::Grant grant);
+  void ClearRemoteDesktopControllerGrant(const std::string& remote_id);
+  bool RemoteDesktopControlAllowed(const std::string& remote_id);
   void InitializeTrustedDevices(const std::filesystem::path& directory);
   bool PublishSharedIdentity(bool include_config = false);
 #ifdef _WIN32
@@ -243,6 +250,7 @@ class GuiRuntime : protected gui_detail::GuiState {
   bool RemoveTrustedDevice(const std::string& public_key);
   int SendTrustMessage(const std::string& remote_id, const nlohmann::json& message);
   std::unique_ptr<TrustedDevices> trusted_devices_;
+  RemoteDesktopGrantPolicy remote_desktop_grants_;
   struct ControllerTrust {
     PeerEventHandler* events = nullptr;
     std::string nonce;

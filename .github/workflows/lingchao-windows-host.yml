@@ -1,0 +1,50 @@
+name: Build Lingchao Windows Host
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-host:
+    runs-on: windows-2022
+    env:
+      XMAKE_GLOBALDIR: D:\xmake_global
+      VERSION_NUM: v1.7.9-lingchao-20261217
+    steps:
+      - uses: actions/checkout@v5
+      - name: Initialize submodules
+        run: git submodule update --init --recursive
+      - name: Install Xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: "3.1.1"
+      - name: Build Windows x64 portable host
+        shell: pwsh
+        run: |
+          xmake f -v -p windows -a x64 -m release `
+            --CROSSDESK_VERSION=$env:VERSION_NUM `
+            --CROSSDESK_PORTABLE=true `
+            --USE_CUDA=false -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          xmake b -vy crossdesk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./apps/desktop/scripts/windows/pkg.ps1 -Version $env:VERSION_NUM -Arch x64 -Portable
+      - name: Record artifact identity
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem apps/desktop/scripts/windows/crossdesk-win-x64-portable-*.zip |
+            Select-Object -First 1
+          if (-not $zip) { throw "Portable CrossDesk archive was not produced" }
+          $hash = (Get-FileHash -Algorithm SHA256 $zip.FullName).Hash.ToLowerInvariant()
+          "artifact=$($zip.Name)`nsha256=$hash" |
+            Tee-Object -FilePath artifact-identity.txt
+      - name: Upload host artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: lingchao-windows-host-20261217
+          path: |
+            apps/desktop/scripts/windows/crossdesk-win-x64-portable-*.zip
+            artifact-identity.txt
+          if-no-files-found: error
