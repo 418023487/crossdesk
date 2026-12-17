@@ -1,6 +1,9 @@
 name: Build Lingchao Windows Host
 
 on:
+  push:
+    branches:
+      - lingchao/windows-host-20261217
   workflow_dispatch:
 
 permissions:
